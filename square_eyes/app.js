@@ -1,7 +1,7 @@
 const DB_NAME = 'square-eyes';
 const DB_VERSION = 1;
 const STORE = 'state';
-const BACKUP_VERSION = 2;
+const BACKUP_VERSION = 3;
 const $ = (selector, root = document) => root.querySelector(selector);
 const app = $('#app');
 const modal = $('#dialog');
@@ -125,6 +125,32 @@ function posterMarkup(src, title, className = 'poster') {
   return `<div class="${className} placeholder">${esc(title)}</div>`;
 }
 function titleKind(title) { return title.kind === 'series' ? 'Serie' : 'Film'; }
+function displayTitle(title) { return String(title.germanTitle || '').trim() || title.title; }
+function latestWatchEvent(title) {
+  return eventsFor(title.id).reduce((latest, event) => !latest || event.watchedAt > latest.watchedAt ? event : latest, null);
+}
+function latestWatchedEpisode(title) {
+  return eventsFor(title.id).filter((event) => event.seasonNumber != null).reduce((latest, event) => {
+    if (!latest || event.seasonNumber > latest.seasonNumber ||
+      event.seasonNumber === latest.seasonNumber && event.episodeNumber > latest.episodeNumber) return event;
+    return latest;
+  }, null);
+}
+function nextEpisode(title) {
+  for (const season of [...(title.seasons || [])].sort((a, b) => a.number - b.number)) {
+    for (const episode of [...season.episodes].sort((a, b) => a.number - b.number)) {
+      if (!hasEpisodeWatch(title.id, season.number, episode.number)) {
+        return `Next: S${String(season.number).padStart(2, '0')}E${String(episode.number).padStart(2, '0')}`;
+      }
+    }
+  }
+  return (title.seasons || []).some((season) => season.episodes.length) ? 'Alle bekannten Folgen gesehen' : 'Noch keine Folgen erfasst';
+}
+function titleIsComplete(title) {
+  if (title.status === 'abandoned' || title.status === 'started') return false;
+  if (title.kind === 'movie') return eventsFor(title.id).some((event) => event.seasonNumber == null);
+  return (title.seasons || []).length > 0 && title.seasons.every((season) => seasonIsComplete(title, season));
+}
 function imdbHref(title) {
   if (title.imdbId && /^tt\d+$/.test(title.imdbId)) return `https://www.imdb.com/title/${encodeURIComponent(title.imdbId)}/`;
   if (title.imdbUrl && /^https:\/\/www\.imdb\.com\/title\/tt\d+\/?$/i.test(title.imdbUrl)) return title.imdbUrl;
@@ -163,9 +189,10 @@ function titleCard(title, quick = true) {
   const summary = ratedSummary(eventsFor(title.id));
   const ratingText = summary.count ? `★ ${summary.avg.toFixed(1)} · ${summary.count}` : statusLabel(title);
   return `<article class="title-card">
-    <a href="#/title/${encodeURIComponent(title.id)}">${posterMarkup(title.poster, title.title)}
-      <div class="card-body"><strong>${esc(title.title)}${title.year ? ` (${esc(title.year)})` : ''}</strong>
-      <span class="meta">${titleKind(title)} · ${esc(ratingText)}</span></div>
+    <a href="#/title/${encodeURIComponent(title.id)}">${posterMarkup(title.poster, displayTitle(title))}
+      <div class="card-body"><strong>${esc(displayTitle(title))}${title.year ? ` (${esc(title.year)})` : ''}</strong>
+      <span class="meta">${titleKind(title)} · ${esc(ratingText)}</span>
+      ${title.kind === 'series' ? `<span class="meta next-episode">${esc(nextEpisode(title))}</span>` : ''}</div>
     </a>${quick ? `<button class="quick primary" data-action="quick-watch" data-id="${esc(title.id)}">${title.kind === 'movie' ? '+ Geschaut' : '+ Folge abhaken'}</button>` : ''}
   </article>`;
 }
@@ -188,6 +215,7 @@ function header(title, back = '#/home') {
   return `<header><a class="icon" href="${back}" aria-label="Zurück">‹</a><h1>${esc(title)}</h1><a class="icon" href="#/more" aria-label="Menü">⋯</a></header>`;
 }
 function render() {
+  const expandedSeasons = [...app.querySelectorAll('.season-panel[open]')].map((season) => season.dataset.seasonId);
   const { page, id } = getRoute();
   let content = '';
   if (page === 'home') content = renderHome();
@@ -203,14 +231,36 @@ function render() {
   else if (page === 'import') content = renderImport();
   else content = renderHome();
   app.innerHTML = `${content}${nav(page)}`;
+  for (const seasonId of expandedSeasons) {
+    const season = [...app.querySelectorAll('.season-panel')].find((entry) => entry.dataset.seasonId === seasonId);
+    if (season) season.open = true;
+  }
 }
 function renderHome() {
-  const query = new URLSearchParams(location.hash.split('?')[1] || '').get('q') || '';
-  const type = new URLSearchParams(location.hash.split('?')[1] || '').get('type') || 'all';
+  const params = new URLSearchParams(location.hash.split('?')[1] || '');
+  const query = params.get('q') || '';
+  const type = params.get('type') || 'all';
+  const status = params.get('status') || 'all';
+  const year = params.get('year') || 'all';
+  const sort = params.get('sort') || 'added';
   const filtered = state.titles.filter((title) => {
-    const matchesText = `${title.title} ${title.originalTitle || ''}`.toLowerCase().includes(query.toLowerCase());
-    return matchesText && (type === 'all' || title.kind === type);
-  }).sort((a, b) => (b.addedAt || '').localeCompare(a.addedAt || ''));
+    const matchesText = `${displayTitle(title)} ${title.title} ${title.originalTitle || ''}`.toLowerCase().includes(query.toLowerCase());
+    const matchesStatus = status === 'all' || (status === 'complete' ? titleIsComplete(title) : !titleIsComplete(title));
+    const matchesYear = year === 'all' || eventsFor(title.id).some((event) => event.watchedAt.startsWith(`${year}-`));
+    return matchesText && (type === 'all' || title.kind === type) && matchesStatus && matchesYear;
+  });
+  filtered.sort((a, b) => {
+    if (sort === 'name') return displayTitle(a).localeCompare(displayTitle(b), 'de');
+    if (sort === 'episode') {
+      const episodeA = latestWatchedEpisode(a);
+      const episodeB = latestWatchedEpisode(b);
+      return (episodeB?.seasonNumber || 0) - (episodeA?.seasonNumber || 0) ||
+        (episodeB?.episodeNumber || 0) - (episodeA?.episodeNumber || 0) ||
+        displayTitle(a).localeCompare(displayTitle(b), 'de');
+    }
+    if (sort === 'date') return (latestWatchEvent(b)?.watchedAt || '').localeCompare(latestWatchEvent(a)?.watchedAt || '');
+    return (b.addedAt || '').localeCompare(a.addedAt || '');
+  });
   const recentEvents = [...state.watchEvents].sort((a, b) => b.watchedAt.localeCompare(a.watchedAt)).slice(0, 5);
   const wishPreview = [...state.wishlist].sort((a, b) => (b.addedAt || '').localeCompare(a.addedAt || '')).slice(0, 4);
   return `<header><h1>Square Eyes</h1><button class="icon" data-action="add-title" aria-label="Titel hinzufügen">＋</button></header>
@@ -218,12 +268,21 @@ function renderHome() {
       <div class="row"><button class="primary" data-action="add-title">Titel hinzufügen</button><a class="provider" href="#/history">Verlauf ansehen</a></div>
     </section>
     <section class="panel wishlist-summary"><div class="section-head"><div><strong>♡ Wunschliste</strong><div class="meta">${state.wishlist.length} Titel, die du noch sehen willst</div></div><a class="provider" href="#/wishlist">Öffnen</a></div>
-      ${wishPreview.length ? `<div class="wishlist-preview">${wishPreview.map((item) => `<a href="#/wishlist">${item.poster ? `<img class="thumb" src="${esc(item.poster)}" alt="">` : '<span class="thumb"></span>'}<span>${esc(item.title)}</span></a>`).join('')}</div>` : '<p class="muted">Merke dir hier Filme und Serien für später.</p>'}
+      ${wishPreview.length ? `<div class="wishlist-preview">${wishPreview.map((item) => `<button class="wishlist-preview-item" data-action="wish-details" data-id="${esc(item.id)}">${item.poster ? `<img class="thumb" src="${esc(item.poster)}" alt="">` : '<span class="thumb"></span>'}<span>${esc(displayTitle(item))}</span></button>`).join('')}</div>` : '<p class="muted">Merke dir hier Filme und Serien für später.</p>'}
       <button data-action="add-wish">＋ Zur Wunschliste</button>
     </section>
     <label>Bibliothek durchsuchen<input id="library-search" value="${esc(query)}" placeholder="Titel suchen…" autocomplete="off"></label>
     <div class="tabs">
-      ${[['all','Alle'],['movie','Filme'],['series','Serien']].map(([value,label]) => `<a class="${type === value ? 'active' : ''}" href="#/home?type=${value}${query ? `&q=${encodeURIComponent(query)}` : ''}">${label}</a>`).join('')}
+      ${[['all','Alle'],['movie','Filme'],['series','Serien']].map(([value,label]) => {
+        const next = new URLSearchParams(params);
+        if (value === 'all') next.delete('type'); else next.set('type', value);
+        return `<a class="${type === value ? 'active' : ''}" href="#/home?${next.toString()}">${label}</a>`;
+      }).join('')}
+    </div>
+    <div class="library-filters">
+      <label>Status<select id="library-status"><option value="all" ${status === 'all' ? 'selected' : ''}>Alle</option><option value="complete" ${status === 'complete' ? 'selected' : ''}>Fertig</option><option value="incomplete" ${status === 'incomplete' ? 'selected' : ''}>Nicht fertig</option></select></label>
+      <label>Gesehen im Jahr<select id="library-year"><option value="all">Alle Jahre</option>${[2023, 2024, 2025, 2026].map((value) => `<option value="${value}" ${year === String(value) ? 'selected' : ''}>${value}</option>`).join('')}</select></label>
+      <label>Sortieren nach<select id="library-sort"><option value="added" ${sort === 'added' ? 'selected' : ''}>Zuletzt hinzugefügt</option><option value="name" ${sort === 'name' ? 'selected' : ''}>Name</option><option value="episode" ${sort === 'episode' ? 'selected' : ''}>Letzte gesehene Folge</option><option value="date" ${sort === 'date' ? 'selected' : ''}>Datum letzte Folge</option></select></label>
     </div>
     <div class="section-head"><h2>Deine Titel (${filtered.length})</h2><button data-action="search-metadata">Online suchen</button></div>
     ${filtered.length ? `<div class="grid">${filtered.map((title) => titleCard(title)).join('')}</div>` : `<div class="empty">${state.titles.length ? 'Keine passenden Titel gefunden.' : 'Deine Bibliothek ist noch leer. Füge einen Film oder eine Serie hinzu.'}</div>`}
@@ -231,9 +290,10 @@ function renderHome() {
 }
 function wishCard(item) {
   return `<article class="title-card wish-card">
-    ${item.poster ? `<img class="poster" src="${esc(item.poster)}" alt="Poster: ${esc(item.title)}" loading="lazy" data-poster-fallback="${esc(item.title)}">` : `<div class="poster placeholder">${esc(item.title)}</div>`}
-    <div class="card-body"><strong>${esc(item.title)}${item.year ? ` (${esc(item.year)})` : ''}</strong><span class="meta">${item.kind === 'series' ? 'Serie' : 'Film'}${item.originalTitle && item.originalTitle !== item.title ? ` · ${esc(item.originalTitle)}` : ''}</span></div>
-    <div class="wish-actions"><button class="primary" data-action="wish-to-library" data-id="${esc(item.id)}">In Bibliothek</button><button class="danger" data-action="remove-wish" data-id="${esc(item.id)}" aria-label="${esc(item.title)} von der Wunschliste entfernen">Entfernen</button></div>
+    <button class="wish-open" data-action="wish-details" data-id="${esc(item.id)}" aria-label="Details zu ${esc(displayTitle(item))} öffnen">
+      ${item.poster ? `<img class="poster" src="${esc(item.poster)}" alt="" loading="lazy" data-poster-fallback="${esc(displayTitle(item))}">` : `<span class="poster placeholder">${esc(displayTitle(item))}</span>`}
+      <span class="card-body"><strong>${esc(displayTitle(item))}${item.year ? ` (${esc(item.year)})` : ''}</strong><span class="meta">${item.kind === 'series' ? 'Serie' : 'Film'}</span>${item.notes ? `<span class="meta wish-note-preview">${esc(item.notes)}</span>` : ''}</span>
+    </button>
   </article>`;
 }
 function renderWishlist() {
@@ -242,7 +302,7 @@ function renderWishlist() {
   const kind = params.get('kind') || 'all';
   const items = state.wishlist.filter((item) =>
     (kind === 'all' || item.kind === kind) &&
-    `${item.title} ${item.originalTitle || ''}`.toLowerCase().includes(query.toLowerCase())
+    `${displayTitle(item)} ${item.title} ${item.originalTitle || ''}`.toLowerCase().includes(query.toLowerCase())
   ).sort((a, b) => (b.addedAt || '').localeCompare(a.addedAt || ''));
   return `${header('Wunschliste')}
     <section class="hero"><strong>Was möchtest du als Nächstes sehen?</strong><div>Merke dir Filme und Serien für später.</div>
@@ -258,10 +318,10 @@ function episodeRows(title, season) {
     const watched = hasEpisodeWatch(title.id, season.number, episode.number);
     const matching = eventsFor(title.id).filter((event) => event.seasonNumber === season.number && event.episodeNumber === episode.number);
     const rating = ratedSummary(matching);
-    return `<article class="episode">
+    return `<article class="episode ${watched ? 'episode-watched' : 'episode-unwatched'}">
       <div class="grow"><strong>${esc(episode.number)}. ${esc(episode.title || `Folge ${episode.number}`)}</strong>
         <div class="meta">${watched ? 'Geschaut' : 'Offen'} · ${rating.count ? `★ ${rating.avg.toFixed(1)}` : 'Keine Bewertung'}${episode.imdbRating ? ` · IMDb ${esc(episode.imdbRating)}` : ''}</div></div>
-      <button data-action="watch-episode" data-id="${esc(title.id)}" data-season="${episode.number && season.number}" data-episode="${episode.number}" aria-label="${watched ? 'Folge erneut schauen' : 'Folge als geschaut markieren'}">${watched ? '↻' : '✓'}</button>
+      <button data-action="watch-episode" data-id="${esc(title.id)}" data-season="${season.number}" data-episode="${episode.number}" aria-label="${watched ? 'Folge erneut schauen' : 'Folge als geschaut markieren'}">${watched ? '↻' : '✓'}</button>
       <button class="icon" data-action="rate-episode" data-id="${esc(title.id)}" data-season="${season.number}" data-episode="${episode.number}" aria-label="Folge bewerten">★</button>
     </article>`;
   }).join('');
@@ -274,16 +334,16 @@ function renderTitle(id) {
   const imdb = imdbHref(title);
   const ratingUnit = title.kind === 'movie' ? (summary.count === 1 ? 'Bewertung' : 'Bewertungen') : (summary.count === 1 ? 'Folge' : 'Folgen');
   const seasons = title.kind === 'series' ? (title.seasons || []).slice().sort((a, b) => a.number - b.number) : [];
-  return `${header(title.title)}
+  return `${header(displayTitle(title))}
     <section class="panel">
-      <div class="title-detail">${posterMarkup(title.poster, title.title, 'thumb detail-poster')}<div><span class="badge">${titleKind(title)}</span>
-      <h2>${esc(title.title)}</h2>${title.originalTitle && title.originalTitle !== title.title ? `<div class="muted">Originaltitel: ${esc(title.originalTitle)}</div>` : ''}
+      <div class="title-detail">${posterMarkup(title.poster, displayTitle(title), 'thumb detail-poster')}<div><span class="badge">${titleKind(title)}</span>
+      <h2>${esc(displayTitle(title))}</h2>${title.originalTitle && title.originalTitle !== title.title ? `<div class="muted">Originaltitel: ${esc(title.originalTitle)}</div>` : ''}
       <div class="muted">${title.year ? esc(title.year) : 'Jahr unbekannt'}${title.imdbId ? ` · ${esc(title.imdbId)}` : ''}</div>
       <div class="muted">${esc(statusLabel(title))}</div>${summary.count ? `<div>Deine Bewertung: ★ ${summary.avg.toFixed(1)} (${summary.count} ${ratingUnit})</div>` : ''}
       ${title.imdbRating ? `<div>IMDb: ${esc(title.imdbRating)}${title.imdbVotes ? ` · ${esc(title.imdbVotes)} Stimmen` : ''}</div>` : ''}
       ${providerMarkup(title)}${imdb ? `<p><a href="${esc(imdb)}" target="_blank" rel="noopener noreferrer">Bei IMDb ansehen ↗</a></p>` : ''}
       </div></div>
-      ${title.plot ? `<p>${esc(title.plot)}</p>` : ''}
+      ${title.plot ? `<p>${esc(title.plot)}</p>` : ''}${title.notes ? `<p><strong>Weitere Infos</strong><br>${esc(title.notes)}</p>` : ''}
       ${title.imdbId ? `<button data-action="refresh-metadata" data-id="${esc(id)}">IMDb-/OMDb-Daten nachladen</button>` : ''}
       <div class="row"><button class="primary" data-action="quick-watch" data-id="${esc(id)}">${title.kind === 'movie' ? 'Als geschaut markieren' : 'Folge abhaken'}</button><button data-action="edit-title" data-id="${esc(id)}">Bearbeiten</button></div>
       <div class="row"><button data-action="change-status" data-id="${esc(id)}">Status: ${esc(statusLabel(title))}</button><button class="danger" data-action="delete-title" data-id="${esc(id)}">Titel löschen</button></div>
@@ -297,13 +357,16 @@ function renderTitle(id) {
           : `${watched}/${season.episodes.length} Folgen`;
         const seasonEvents = events.filter((event) => event.seasonNumber === season.number);
         const rating = ratedSummary(seasonEvents);
-        return `<section class="panel"><div class="section-head"><div><h3>Staffel ${esc(season.number)} <span class="badge">${complete ? 'Komplett' : progress}</span></h3>
-          <div class="meta">${rating.count ? `Ø ★ ${rating.avg.toFixed(1)} · ${rating.count} bewertete Folgen` : 'Noch keine bewerteten Folgen'}</div></div>
-          <button data-action="mark-season" data-id="${esc(id)}" data-season="${esc(season.number)}">Staffel abhaken</button></div>
+        const seasonClass = complete ? 'season-complete' : watched ? 'season-in-progress' : 'season-unwatched';
+        return `<details class="season-panel panel ${seasonClass}" data-season-id="${esc(id)}-${esc(season.number)}"><summary>
+          <span><strong>Staffel ${esc(season.number)}</strong> <span class="badge">${complete ? 'Komplett' : progress}</span>
+          <span class="meta season-rating">${rating.count ? `Ø ★ ${rating.avg.toFixed(1)} · ${rating.count} bewertete Folgen` : 'Noch keine bewerteten Folgen'}</span></span>
+          <span class="season-chevron" aria-hidden="true">⌄</span>
+        </summary><div class="season-content"><div class="season-actions"><button data-action="mark-season" data-id="${esc(id)}" data-season="${esc(season.number)}">Staffel abhaken</button></div>
           ${season.episodes.length ? episodeRows(title, season) : '<p class="muted">Für diese Staffel sind noch keine Folgen angelegt.</p>'}
           <button data-action="add-episode" data-id="${esc(id)}" data-season="${esc(season.number)}">＋ Folge hinzufügen</button>
           ${season.episodeCountKnown === false && !complete ? `<button class="quiet" data-action="confirm-season-complete" data-id="${esc(id)}" data-season="${esc(season.number)}">Als vollständig markieren</button>` : ''}
-        </section>`;
+        </div></details>`;
       }).join('') : '<div class="empty">Noch keine Staffeln angelegt.</div>'}</section>` : ''}
     <h2>Watch-Historie (${events.length})</h2>
     ${events.length ? `<div class="panel">${events.map((event) => eventRow(event, true)).join('')}</div>` : '<div class="empty">Noch kein Watch-Event gespeichert.</div>'}`;
@@ -314,9 +377,9 @@ function eventRow(event, actions = true) {
   const when = new Date(event.watchedAt).toLocaleString('de-DE', { dateStyle: 'medium', timeStyle: 'short' });
   const episode = event.seasonNumber != null ? ` · S${String(event.seasonNumber).padStart(2, '0')}E${String(event.episodeNumber).padStart(2, '0')}` : '';
   const viewers = profileNames(event.profileIds);
-  return `<article class="history-item"><div><a href="#/title/${encodeURIComponent(title.id)}"><strong>${esc(title.title)}</strong></a>${esc(episode)}</div>
+  return `<article class="history-item"><div><a href="#/title/${encodeURIComponent(title.id)}"><strong>${esc(displayTitle(title))}</strong></a>${esc(episode)}</div>
     <div class="meta">${esc(when)} · ${esc(viewers)} ${event.rating ? `· ${stars(event.rating)}` : ''}</div>
-    ${actions ? `<div class="history-actions"><button data-action="edit-event" data-id="${esc(event.id)}">Bearbeiten</button><button class="danger" data-action="delete-event" data-id="${esc(event.id)}">Löschen</button></div>` : ''}</article>`;
+    ${actions ? `<details class="context-menu"><summary aria-label="Aktionen für diesen Verlaufseintrag">⋯</summary><div><button data-action="edit-event" data-id="${esc(event.id)}">Bearbeiten</button><button class="danger" data-action="delete-event" data-id="${esc(event.id)}">Löschen</button></div></details>` : ''}</article>`;
 }
 function renderHistory() {
   const params = new URLSearchParams(location.hash.split('?')[1] || '');
@@ -330,7 +393,7 @@ function renderHistory() {
     const eventDate = event.watchedAt.slice(0, 10);
     return title && (!viewer || event.profileIds?.includes(viewer)) && (kind === 'all' || title.kind === kind) &&
       (!from || eventDate >= from) && (!to || eventDate <= to) &&
-      `${title.title} ${event.seasonNumber || ''} ${event.episodeNumber || ''}`.toLowerCase().includes(search.toLowerCase());
+      `${displayTitle(title)} ${title.title} ${event.seasonNumber || ''} ${event.episodeNumber || ''}`.toLowerCase().includes(search.toLowerCase());
   }).sort((a, b) => b.watchedAt.localeCompare(a.watchedAt));
   return `${header('Watch-Verlauf')}
     <section class="panel">
@@ -344,7 +407,6 @@ function renderHistory() {
 }
 function seasonIsComplete(title, season) {
   if ((title.completedSeasonNumbers || []).includes(season.number)) return true;
-  if (season.episodeCountKnown === false) return false;
   return season.episodes.length > 0 && season.episodes.every((episode) => hasEpisodeWatch(title.id, season.number, episode.number));
 }
 function renderStatus() {
@@ -368,7 +430,7 @@ function renderStatus() {
         const progress = item.season.episodeCountKnown === false
           ? `${watched}/${item.season.episodes.length} bekannte Folgen · Gesamtzahl unbekannt`
           : `${watched}/${item.season.episodes.length} Folgen`;
-        return `<li><a class="list-link" href="#/title/${encodeURIComponent(item.title.id)}">${item.title.poster ? `<img class="thumb" src="${esc(item.title.poster)}" alt="">` : '<span class="thumb"></span>'}<span class="grow"><strong>${esc(item.title.title)} · Staffel ${esc(item.season.number)}</strong><span class="meta">${progress}</span></span></a></li>`;
+        return `<li><a class="list-link" href="#/title/${encodeURIComponent(item.title.id)}">${item.title.poster ? `<img class="thumb" src="${esc(item.title.poster)}" alt="">` : '<span class="thumb"></span>'}<span class="grow"><strong>${esc(displayTitle(item.title))} · Staffel ${esc(item.season.number)}</strong><span class="meta">${progress}</span></span></a></li>`;
       }
       return `<li><a class="list-link" href="#/title/${encodeURIComponent(item.id)}"><span class="grow"><strong>${esc(item.title)}</strong><span class="meta">${esc(statusLabel(item))}</span></span></a></li>`;
     }).join('')}</ul>` : '<div class="empty">Hier gibt es gerade nichts.</div>'}`;
@@ -416,7 +478,7 @@ function eyeIcon(visible = false) {
 }
 function renderImport() {
   return `${header('Import und Backup', '#/more')}
-    <section class="panel"><h2>Komplettes Backup</h2><p class="muted">JSON-Backup enthält Titel, Watch-Events, Profile samt Bildern, Dienste und Einstellungen. Der OMDb-API-Key wird aus Sicherheitsgründen nicht exportiert.</p><div class="row"><button class="primary" data-action="export-backup">Backup exportieren</button><button data-action="import-backup">Backup importieren</button></div></section>
+    <section class="panel"><h2>Komplettes Backup</h2><p class="muted">JSON-Backup enthält Titel, deutsche Titel, Zusatzinfos, Wunschliste, Watch-Events, Profile samt Bildern, Dienste und Einstellungen. Der OMDb-API-Key wird aus Sicherheitsgründen nicht exportiert.</p><div class="row"><button class="primary" data-action="export-backup">Backup exportieren</button><button data-action="import-backup">Backup importieren</button></div></section>
     <section class="panel"><h2>TV Time / Trakt</h2><p class="muted">Importiere TV-Time-CSV-Exporte (beide unterstützten Tracking-Formate), XML oder Trakt-JSON. Vor dem Ergänzen deiner Bibliothek und Watch-Historie wird eine Vorschau angezeigt.</p><button data-action="external-import">Exportdatei auswählen</button></section>
     <div class="notice">IMDb-/OMDb-Suche benötigt eine Internetverbindung. IMDb-Webseiten werden nicht ausgelesen.</div>`;
 }
@@ -429,7 +491,7 @@ async function recordWatch(title, seasonNumber = null, episodeNumber = null, old
   const body = `<label>Gesehen am<input name="watchedAt" type="datetime-local" value="${esc((oldEvent?.watchedAt || localDateTime()).slice(0, 16))}" required></label>
     ${currentProfileFields(oldEvent?.profileIds || [])}
     <label>Bewertung (optional)<select name="rating"><option value="">Keine Bewertung</option>${[1,2,3,4,5].map((n) => `<option value="${n}" ${oldEvent?.rating === n ? 'selected' : ''}>${n} von 5 Sternen</option>`).join('')}</select></label>`;
-  const form = await setDialog(oldEvent ? 'Watch-Event bearbeiten' : `Als geschaut markieren · ${title.title}`, body, oldEvent ? 'Änderungen speichern' : 'Speichern');
+  const form = await setDialog(oldEvent ? 'Watch-Event bearbeiten' : `Als geschaut markieren · ${displayTitle(title)}`, body, oldEvent ? 'Änderungen speichern' : 'Speichern');
   if (!form) return null;
   const profileIds = form.getAll('profileIds').map(String);
   const watchedAt = new Date(String(form.get('watchedAt'))).toISOString();
@@ -470,6 +532,7 @@ async function loadSeriesEpisodes(title, requestedSeasons = title.totalSeasons |
           if (!episode) {
             episode = { number: episodeNumber, title: '' };
             season.episodes.push(episode);
+            title.completedSeasonNumbers = (title.completedSeasonNumbers || []).filter((entry) => entry !== season.number);
           }
           if (!episode.title && remoteEpisode.Title && remoteEpisode.Title !== 'N/A') episode.title = remoteEpisode.Title;
           if (!episode.imdbRating && remoteEpisode.imdbRating && remoteEpisode.imdbRating !== 'N/A') episode.imdbRating = remoteEpisode.imdbRating;
@@ -490,7 +553,7 @@ async function loadSeriesEpisodes(title, requestedSeasons = title.totalSeasons |
 async function addTitleForm(preset = {}, fromMetadata = false) {
   const body = `<label>Titel<input name="title" value="${esc(preset.title || '')}" required></label>
     <label>Typ<select name="kind"><option value="movie" ${preset.kind === 'series' ? '' : 'selected'}>Film</option><option value="series" ${preset.kind === 'series' ? 'selected' : ''}>Serie</option></select></label>
-    <label>Originaltitel<input name="originalTitle" value="${esc(preset.originalTitle || '')}"></label>
+    <label>Deutscher Titel (optional)<input name="germanTitle" value="${esc(preset.germanTitle || '')}"></label>
     <div class="row"><label>Jahr<input name="year" type="number" min="1888" max="2200" value="${esc(preset.year || '')}"></label><label>IMDb-ID oder URL<input name="imdbId" value="${esc(preset.imdbId || '')}" placeholder="tt1234567 oder IMDb-Link"></label></div>
     <label>Poster-URL<input name="poster" type="url" value="${esc(preset.poster || '')}" placeholder="https://…"></label>
     <label>IMDb-Bewertung<input name="imdbRating" value="${esc(preset.imdbRating || '')}" placeholder="z. B. 8.2"></label>
@@ -505,7 +568,8 @@ async function addTitleForm(preset = {}, fromMetadata = false) {
   if (!form) return null;
   const title = {
     id: uid(), kind: String(form.get('kind')), title: String(form.get('title')).trim(),
-    originalTitle: String(form.get('originalTitle') || '').trim(), year: Number(form.get('year')) || null,
+    originalTitle: String(preset.originalTitle || '').trim(), germanTitle: String(form.get('germanTitle') || '').trim(),
+    notes: String(preset.notes || '').trim(), year: Number(form.get('year')) || null,
     imdbId: normalizeImdbId(form.get('imdbId')), imdbUrl: '',
     poster: String(form.get('poster') || '').trim(),
     totalSeasons: Number(preset.totalSeasons) || 0,
@@ -549,14 +613,15 @@ function seasonCountInputs(preset = {}) {
 async function addWishForm(preset = {}) {
   const body = `<label>Titel<input name="title" value="${esc(preset.title || '')}" required></label>
     <label>Typ<select name="kind"><option value="movie" ${preset.kind === 'series' ? '' : 'selected'}>Film</option><option value="series" ${preset.kind === 'series' ? 'selected' : ''}>Serie</option></select></label>
-    <label>Originaltitel<input name="originalTitle" value="${esc(preset.originalTitle || '')}"></label>
+    <label>Deutscher Titel (optional)<input name="germanTitle" value="${esc(preset.germanTitle || '')}"></label>
     <div class="row"><label>Jahr<input name="year" type="number" min="1888" max="2200" value="${esc(preset.year || '')}"></label><label>IMDb-ID oder URL<input name="imdbId" value="${esc(preset.imdbId || '')}" placeholder="tt1234567 oder IMDb-Link"></label></div>
     <label>Poster-URL<input name="poster" type="url" value="${esc(preset.poster || '')}" placeholder="https://…"></label>`;
   const form = await setDialog('Zur Wunschliste hinzufügen', body, 'Wunsch speichern');
   if (!form) return;
   const item = {
     id: uid(), title: String(form.get('title')).trim(), kind: String(form.get('kind')),
-    originalTitle: String(form.get('originalTitle') || '').trim(), year: Number(form.get('year')) || null,
+    originalTitle: String(preset.originalTitle || '').trim(), germanTitle: String(form.get('germanTitle') || '').trim(),
+    notes: String(preset.notes || '').trim(), year: Number(form.get('year')) || null,
     imdbId: normalizeImdbId(form.get('imdbId')), poster: String(form.get('poster') || '').trim(),
     addedAt: new Date().toISOString(),
   };
@@ -570,6 +635,19 @@ async function addWishForm(preset = {}) {
   else location.hash = '#/wishlist';
   toast('Zur Wunschliste hinzugefügt.');
 }
+async function editWishDetails(id) {
+  const item = state.wishlist.find((entry) => entry.id === id);
+  if (!item) return;
+  const body = `<p class="muted">${esc(item.kind === 'series' ? 'Serie' : 'Film')}${item.year ? ` · ${esc(item.year)}` : ''}</p>
+    <label>Weitere Infos<textarea id="wish-notes" name="notes" placeholder="Notizen oder weitere Informationen">${esc(item.notes || '')}</textarea></label>
+    <div class="wish-dialog-actions"><button type="button" class="primary" data-action="wish-to-library" data-id="${esc(id)}">In Bibliothek</button><button type="button" class="danger" data-action="remove-wish" data-id="${esc(id)}">Von Wunschliste entfernen</button></div>`;
+  const form = await setDialog(displayTitle(item), body, 'Infos speichern');
+  if (!form) return;
+  item.notes = String(form.get('notes') || '').trim();
+  await saveState();
+  render();
+  toast('Wunsch aktualisiert.');
+}
 async function moveWishToLibrary(id) {
   const item = state.wishlist.find((entry) => entry.id === id);
   if (!item) return;
@@ -579,6 +657,7 @@ async function moveWishToLibrary(id) {
   if (!title) {
     title = {
       id: uid(), kind: item.kind, title: item.title, originalTitle: item.originalTitle || '',
+      germanTitle: item.germanTitle || '', notes: item.notes || '',
       year: item.year || null, imdbId: item.imdbId || '', poster: item.poster || '',
       status: 'active', localOverrides: [], addedAt: new Date().toISOString(),
       seasons: [], completedSeasonNumbers: [], rejectedMatches: [],
@@ -587,6 +666,9 @@ async function moveWishToLibrary(id) {
       title.seasons = Array.from({ length: Math.min(100, Number(item.totalSeasons)) }, (_, index) => seasonTemplate(index + 1));
     }
     state.titles.push(title);
+  } else {
+    if (!title.germanTitle && item.germanTitle) title.germanTitle = item.germanTitle;
+    if (!title.notes && item.notes) title.notes = item.notes;
   }
   state.wishlist = state.wishlist.filter((entry) => entry.id !== id);
   await saveState();
@@ -595,14 +677,15 @@ async function moveWishToLibrary(id) {
 }
 async function editTitle(title) {
   const body = `<label>Titel<input name="title" value="${esc(title.title)}" required></label>
-    <label>Originaltitel<input name="originalTitle" value="${esc(title.originalTitle || '')}"></label>
+    <label>Deutscher Titel (optional)<input name="germanTitle" value="${esc(title.germanTitle || '')}"></label>
     <div class="row"><label>Jahr<input name="year" type="number" value="${esc(title.year || '')}"></label>    <label>IMDb-ID oder URL<input name="imdbId" value="${esc(title.imdbId || '')}" placeholder="tt1234567 oder IMDb-Link"></label></div>
     <label>Poster-URL<input name="poster" value="${esc(title.poster || '')}"></label><label>IMDb-Bewertung<input name="imdbRating" value="${esc(title.imdbRating || '')}"></label>
     <label>IMDb-Stimmen<input name="imdbVotes" value="${esc(title.imdbVotes || '')}"></label><label>Beschreibung<textarea name="plot">${esc(title.plot || '')}</textarea></label>
+    <label>Weitere Infos<textarea name="notes">${esc(title.notes || '')}</textarea></label>
     <label>Wo gesehen<select name="providerId"><option value="">Nicht ausgewählt</option>${state.providers.map((provider) => `<option value="${esc(provider.id)}" ${title.providerId === provider.id ? 'selected' : ''}>${esc(provider.name)}</option>`).join('')}</select></label>`;
   const form = await setDialog('Titel bearbeiten', body);
   if (!form) return;
-  for (const key of ['title','originalTitle','year','imdbId','poster','imdbRating','imdbVotes','plot']) {
+  for (const key of ['title','germanTitle','notes','year','imdbId','poster','imdbRating','imdbVotes','plot']) {
     const value = key === 'imdbId'
       ? normalizeImdbId(form.get(key))
       : String(form.get(key) || '').trim();
@@ -775,7 +858,7 @@ async function addSearchResult(index, targetTitle = null) {
     if (!targetTitle && searchDestination === 'wishlist') {
       const item = {
         id: uid(), title: preset.title, originalTitle: preset.originalTitle || '',
-        kind: preset.kind, year: preset.year, imdbId: preset.imdbId,
+      germanTitle: '', notes: '', kind: preset.kind, year: preset.year, imdbId: preset.imdbId,
         poster: preset.poster, totalSeasons: preset.totalSeasons || 0, addedAt: new Date().toISOString(),
       };
       const duplicate = state.wishlist.find((entry) => entry.imdbId === item.imdbId);
@@ -903,6 +986,7 @@ async function addEpisode(title, seasonNumber) {
   const number = Number(form.get('number'));
   if (season.episodes.some((episode) => episode.number === number)) { toast('Diese Folge existiert bereits.'); return; }
   season.episodes.push({ number, title: String(form.get('title') || '').trim(), imdbRating: Number(form.get('imdbRating')) || null });
+  title.completedSeasonNumbers = (title.completedSeasonNumbers || []).filter((entry) => entry !== season.number);
   season.episodes.sort((a, b) => a.number - b.number);
   await saveState(); render();
 }
@@ -959,6 +1043,16 @@ const BACKUP_MIGRATIONS = {
     schemaVersion: 2,
     wishlist: Array.isArray(backup.wishlist) ? backup.wishlist : [],
   }),
+  2: (backup) => ({
+    ...backup,
+    version: 3,
+    titles: Array.isArray(backup.titles) ? backup.titles.map((title) => title && typeof title === 'object'
+      ? { ...title, germanTitle: title.germanTitle || '', notes: title.notes || '' }
+      : title) : backup.titles,
+    wishlist: Array.isArray(backup.wishlist) ? backup.wishlist.map((item) => item && typeof item === 'object'
+      ? { ...item, germanTitle: item.germanTitle || '', notes: item.notes || '' }
+      : item) : backup.wishlist,
+  }),
 };
 function migrateBackup(backup) {
   if (!backup || backup.type !== 'square-eyes-backup' || !Number.isInteger(backup.version) || backup.version < 1) {
@@ -986,10 +1080,13 @@ function validateBackup(value) {
   if (value.wishlist.some((item) =>
     !item.id || !item.title || !['movie', 'series'].includes(item.kind) ||
     (item.imdbId && !/^tt\d+$/.test(item.imdbId)) ||
+    (item.germanTitle != null && typeof item.germanTitle !== 'string') ||
+    (item.notes != null && typeof item.notes !== 'string') ||
     (item.year != null && (!Number.isInteger(item.year) || item.year < 1888 || item.year > 2200))
   )) throw new Error('Ein Eintrag auf der Wunschliste ist unvollständig oder ungültig.');
   for (const title of value.titles) {
     if (!title.id || !title.title || !['movie', 'series'].includes(title.kind)) throw new Error('Ein Titel im Backup ist unvollständig.');
+    if ((title.germanTitle != null && typeof title.germanTitle !== 'string') || (title.notes != null && typeof title.notes !== 'string')) throw new Error(`Ungültiger deutscher Titel oder Zusatztext bei "${title.title}".`);
     if (!Array.isArray(title.seasons || []) || title.providerId && !providerIds.has(title.providerId)) throw new Error(`Ungültige Staffeln oder Dienstzuordnung bei "${title.title}".`);
     for (const season of title.seasons || []) {
       if (!Number.isInteger(season.number) || !Array.isArray(season.episodes)) throw new Error(`Ungültige Staffel bei "${title.title}".`);
@@ -1245,7 +1342,10 @@ async function importExternalFile() {
         let season = found.seasons.find((entry) => entry.number === record.seasonNumber);
         if (!season) { season = seasonTemplate(record.seasonNumber); found.seasons.push(season); }
         season.episodeCountKnown = false;
-        if (record.episodeNumber && !season.episodes.some((episode) => episode.number === record.episodeNumber)) season.episodes.push({ number: record.episodeNumber, title: '' });
+        if (record.episodeNumber && !season.episodes.some((episode) => episode.number === record.episodeNumber)) {
+          season.episodes.push({ number: record.episodeNumber, title: '' });
+          found.completedSeasonNumbers = (found.completedSeasonNumbers || []).filter((entry) => entry !== season.number);
+        }
       }
       const watchedAt = new Date(record.watchedAt);
       const timestamp = watchedAt.toISOString();
@@ -1300,10 +1400,27 @@ async function handleAction(button) {
   }
   if (action === 'add-wish') return addWishForm();
   if (action === 'search-wish') return metadataSearchDialog('wishlist');
-  if (action === 'wish-to-library') return moveWishToLibrary(id);
+  if (action === 'wish-details') return editWishDetails(id);
+  if (action === 'wish-to-library') {
+    const item = state.wishlist.find((entry) => entry.id === id);
+    const notes = $('#wish-notes', modal);
+    if (item && notes) {
+      item.notes = notes.value.trim();
+      await saveState();
+      modal.close();
+    }
+    return moveWishToLibrary(id);
+  }
   if (action === 'remove-wish') {
     const item = state.wishlist.find((entry) => entry.id === id);
-    if (item && await confirmAction(`"${item.title}" von der Wunschliste entfernen?`, 'Entfernen')) {
+    const notes = $('#wish-notes', modal);
+    if (item && notes) {
+      item.notes = notes.value.trim();
+      await saveState();
+    }
+    if (modal.open) modal.close();
+    if (item) render();
+    if (item && await confirmAction(`"${displayTitle(item)}" von der Wunschliste entfernen?`, 'Entfernen')) {
       state.wishlist = state.wishlist.filter((entry) => entry.id !== id);
       await saveState(); render(); toast('Von der Wunschliste entfernt.');
     }
@@ -1340,12 +1457,15 @@ async function handleAction(button) {
     const body = `<label>Staffel<select name="season">${seasons.map((season) => `<option value="${season.number}">Staffel ${season.number}</option>`).join('')}</select></label>
       <label>Folge<input name="episode" type="number" min="1" value="1" required></label>
       <label>Gesehen am<input name="watchedAt" type="datetime-local" value="${localDateTime()}" required></label>${currentProfileFields()}`;
-    const form = await setDialog(`Folge abhaken · ${title.title}`, body);
+    const form = await setDialog(`Folge abhaken · ${displayTitle(title)}`, body);
     if (!form) return;
     const sn = Number(form.get('season')); const en = Number(form.get('episode'));
     let season = title.seasons.find((entry) => entry.number === sn);
     if (!season) { season = seasonTemplate(sn); title.seasons.push(season); }
-    if (!season.episodes.some((ep) => ep.number === en)) season.episodes.push({ number: en, title: '' });
+    if (!season.episodes.some((ep) => ep.number === en)) {
+      season.episodes.push({ number: en, title: '' });
+      title.completedSeasonNumbers = (title.completedSeasonNumbers || []).filter((entry) => entry !== sn);
+    }
     state.watchEvents.push({ id: uid(), titleId: title.id, seasonNumber: sn, episodeNumber: en, watchedAt: new Date(String(form.get('watchedAt'))).toISOString(), profileIds: form.getAll('profileIds').map(String), rating: null });
     title.status = 'active';
     await saveState(); render(); return toast('Folge abgehakt.');
@@ -1372,7 +1492,7 @@ async function handleAction(button) {
   }
   if (action === 'edit-title') return editTitle(title);
   if (action === 'delete-title') {
-    if (!await confirmAction(`"${title.title}" und alle ${eventsFor(id).length} zugehörigen Watch-Events löschen?`, 'Titel und Verlauf löschen')) return;
+    if (!await confirmAction(`"${displayTitle(title)}" und alle ${eventsFor(id).length} zugehörigen Watch-Events löschen?`, 'Titel und Verlauf löschen')) return;
     state.titles = state.titles.filter((entry) => entry.id !== id); state.watchEvents = state.watchEvents.filter((event) => event.titleId !== id);
     await saveState(); location.hash = '#/home'; toast('Titel und Verlauf gelöscht.'); return;
   }
@@ -1477,8 +1597,20 @@ function bindEvents() {
     }
   });
   app.addEventListener('change', (event) => {
+    if (['library-status', 'library-year', 'library-sort'].includes(event.target.id)) applyLibraryFilters();
     if (['history-viewer', 'history-kind', 'history-from', 'history-to'].includes(event.target.id)) applyHistoryFilters();
   });
+}
+function applyLibraryFilters() {
+  const params = new URLSearchParams(location.hash.split('?')[1] || '');
+  const status = $('#library-status')?.value || 'all';
+  const year = $('#library-year')?.value || 'all';
+  const sort = $('#library-sort')?.value || 'added';
+  for (const [key, value, fallback] of [['status', status, 'all'], ['year', year, 'all'], ['sort', sort, 'added']]) {
+    if (value === fallback) params.delete(key); else params.set(key, value);
+  }
+  history.replaceState(null, '', `#/home?${params.toString()}`);
+  render();
 }
 function applyHistoryFilters() {
   const params = new URLSearchParams(location.hash.split('?')[1] || '');
@@ -1523,7 +1655,7 @@ try {
     sessionStorage.setItem('square-eyes-intro', '1');
     showSplash();
   } else $('#splash').hidden = true;
-  if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('./sw.js').catch((error) => console.error('Service Worker konnte nicht registriert werden:', error));
+  if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('./sw.js', { updateViaCache: 'none' }).catch((error) => console.error('Service Worker konnte nicht registriert werden:', error));
 } catch (error) {
   console.error(error);
   app.innerHTML = `<section class="panel"><h1>Square Eyes konnte nicht starten</h1><p>${esc(error.message)}</p><p>Bitte öffne die App über einen lokalen Webserver oder HTTPS und prüfe, ob IndexedDB verfügbar ist.</p></section>`;

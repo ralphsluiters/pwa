@@ -37,9 +37,9 @@ One or more locally maintained viewer profiles on a device. Profiles are labels 
 - FR-3: Search results show enough identifying information (title, year, type, and poster when available) to distinguish similarly named titles.
 - FR-4: Selecting a search result creates a local title record linked to its IMDb ID when available. The IMDb ID is retained as a stable external identifier.
 - FR-5: The user can create a title manually when no suitable search result exists. Manually entered titles work fully without an IMDb ID.
-- FR-6: The user can edit local fields, including title, original title, year, season/episode count, poster, IMDb ID, and IMDb link. Local values take precedence over fetched values and are not silently overwritten by metadata refreshes.
+- FR-6: The user can edit local fields, including title, German display-title override, year, season/episode count, poster, IMDb ID, and IMDb link. Local values take precedence over fetched values and are not silently overwritten by metadata refreshes.
 - FR-6a: A title with an IMDb ID has an explicit action to load or refresh its OMDb metadata from the detail view. Refreshing preserves fields marked as local overrides and does not replace existing episode data or watch history.
-- FR-7: Store the original title when it differs from the display title. Show it as secondary information where useful.
+- FR-7: Preserve provider-supplied original-title metadata where available. A manually entered German display title takes precedence over the provider title in library and detail views.
 - FR-8: A title detail screen provides a link to its IMDb page when an IMDb ID or valid IMDb URL is known.
 - FR-9: Missing metadata, unavailable images, API errors, and network loss are presented clearly; users can still save and edit titles locally.
 - FR-9a: A missing, invalid, or unrecognized OMDb API key is distinguished from a valid search with no matching title. Only a key error navigates to settings and explains the problem; a no-match or other API/network error offers manual title creation, prefilled with the searched title or IMDb ID where available.
@@ -77,7 +77,7 @@ One or more locally maintained viewer profiles on a device. Profiles are labels 
 
 ### 6.5 Watch status lists and ratings
 - FR-33: The app provides separate lists for completed series seasons, incomplete seasons, started films, and abandoned films/titles.
-- FR-34: A completed season means every known episode in that season has at least one watch event. If the season's episode count is unknown or incomplete, the app must not silently claim completion; the user can confirm completion explicitly.
+- FR-34: A season with one or more recorded episodes is automatically complete when every currently recorded episode has at least one watch event, even if the total episode count is unknown. Adding an unwatched episode removes this completion state until it is watched. An empty season can still be explicitly confirmed as complete.
 - FR-35: A series or film can be removed from a status list by correcting its watch events or changing its explicit status.
 - FR-36: Episode ratings use a 1–5 star scale and are optional. A user can change or clear a rating later.
 - FR-37: Show the episode ratings in season and series views. Season/series summaries use the average of rated episodes only and show the number of ratings so the average is interpretable.
@@ -123,6 +123,13 @@ One or more locally maintained viewer profiles on a device. Profiles are labels 
 - FR-62: Wishlist entries show title, type, year, and poster when available and can be searched and filtered by film/series.
 - FR-63: The user can remove an entry from the wishlist or move it into the library when starting to watch it. Moving an entry preserves its external ID and metadata and must not create duplicate library titles.
 - FR-64: Wishlist entries are included in full backups and restored during backup import.
+- FR-65: Opening a wishlist entry shows its details, editable free-text notes, and actions to save the notes, move the entry into the library, or remove it.
+
+### 6.11 Library overview
+- FR-66: The library can be filtered by title type, completion state, and watch year 2023, 2024, 2025, or 2026.
+- FR-67: The library can be sorted by name, latest watched episode position, or date of the latest watch event.
+- FR-68: Series cards show the first recorded episode without a watch event as the next episode to watch.
+- FR-69: Series seasons can be collapsed, and season and episode rows visually distinguish watched from unwatched progress.
 
 ## 7. Data Model (local, versioned JSON)
 The following is a conceptual shape; implementation may normalize records in IndexedDB. Watch history is event-based so repeat viewings are preserved. Backup `version` is the backup-format version, independent of the app release version.
@@ -130,7 +137,7 @@ The following is a conceptual shape; implementation may normalize records in Ind
 ```json
 {
   "type": "square-eyes-backup",
-  "version": 2,
+  "version": 3,
   "profiles": [
     { "id": "uuid", "name": "Alex", "image": "optional-local-image-data" }
   ],
@@ -143,6 +150,8 @@ The following is a conceptual shape; implementation may normalize records in Ind
       "kind": "series",
       "title": "Example Show",
       "originalTitle": "Optional original title",
+      "germanTitle": "Optional local display title",
+      "notes": "Optional local notes",
       "year": 2024,
       "imdbId": "tt0000000",
       "imdbUrl": "https://www.imdb.com/title/tt0000000/",
@@ -164,6 +173,8 @@ The following is a conceptual shape; implementation may normalize records in Ind
     {
       "id": "uuid",
       "title": "Example Film",
+      "germanTitle": "Optional local display title",
+      "notes": "Optional wishlist notes",
       "kind": "movie",
       "year": 2025,
       "imdbId": "tt0000001",
@@ -188,7 +199,7 @@ The following is a conceptual shape; implementation may normalize records in Ind
 - `status` distinguishes active, started, and abandoned state where it cannot be derived from watch events alone.
 - External metadata and user-entered values remain distinguishable so refreshes do not overwrite local edits.
 - Backup import validates required fields, IDs, event references, dates, and rating range before changing stored data.
-- Every backup declares a format version that is independent of the app version. A backup-format change increments this version and adds a migration from every previously supported format.
+- Every backup declares a format version that is independent of the app version. The current backup version is 3; migration steps from versions 1 and 2 preserve all prior fields and initialize the German-title and notes fields.
 - Backup restore migrates older supported versions to the current in-memory schema before validation and restore. Unsupported future versions are rejected without changing local data.
 - App updates preserve locally stored data through explicit IndexedDB schema migrations; the app version must not be used as a substitute for the backup-format version.
 
@@ -225,7 +236,7 @@ The following is a conceptual shape; implementation may normalize records in Ind
 - AC-3: Marking an episode watched records the selected date, all selected profiles, and optional rating. The event appears in global history and the title's history.
 - AC-4: Marking an entire season watched records all currently unwatched known episodes, reports the count, and does not erase earlier watch events. Rewatch requires a separate explicit action.
 - AC-5: Marking the same film or episode watched twice produces two separate history events.
-- AC-6: Incomplete seasons, completed seasons, started films, and abandoned titles appear in their corresponding lists; an unknown episode count does not silently produce a completed-season status.
+- AC-6: Incomplete seasons, completed seasons, started films, and abandoned titles appear in their corresponding lists; a season with recorded episodes is completed when all currently recorded episodes have a watch event, regardless of whether its total episode count is known.
 - AC-7: Episode ratings are shown on episode, season, and series views. The displayed average excludes unrated episodes, shows the rated count, and remains separate from the IMDb rating.
 - AC-8: A manually created title can be proposed as an IMDb/OMDb match; accepting links it only after confirmation, while rejecting leaves the local record unchanged.
 - AC-9: Importing supported TV Time XML or Trakt data shows a preview and requires confirmation. Invalid imports leave the existing dataset unchanged.
@@ -234,12 +245,17 @@ The following is a conceptual shape; implementation may normalize records in Ind
 - AC-12: After the first visit, title browsing, watch-event recording, and history access work without a network connection.
 - AC-13: The splash screen shows the icon, app name, attribution, and current version briefly on launch and can be reopened from About.
 - AC-14: The main screen provides a wishlist entry; a manually entered or IMDb/OMDb-selected film or series appears there without being marked watched, and can be moved to the library or removed.
-- AC-15: A version-1 backup created before wishlist support imports successfully, preserves all prior data, and initializes an empty wishlist. A version-2 backup round-trip restores the wishlist. Invalid or unsupported backup versions leave current data unchanged.
+- AC-15: Version-1 and version-2 backups import successfully and preserve all prior data. A version-3 backup round-trip restores wishlist notes and German display-title overrides. Invalid or unsupported backup versions leave current data unchanged.
 - AC-16: Searching OMDb by title or IMDb ID returns matching results; when the API responds successfully with no match, the manual form opens with the query prefilled and the app does not navigate to settings.
 - AC-17: An absent or invalid OMDb key opens settings and clearly explains that the key was not recognized; network, quota, and no-match responses do not misreport a key error.
 - AC-18: Manually creating a series supports separate episode counts per entered season. Refreshing metadata for a saved IMDb ID adds missing metadata and episode information without replacing local overrides, existing episode values, or watch events.
 - AC-19: Adding a series from OMDb creates the reported seasons and, for each season successfully returned by OMDb, creates its listed episodes with available titles and ratings. Failed or unavailable season responses are reported without losing the title or any successfully imported season data.
-- AC-20: Importing either supported TV Time CSV layout previews its detected watch events, movies, series, seasons, episodes, ignored rows, and likely duplicates. After confirmation, movie and episode watches appear in history with their source dates; repeat import does not create duplicate events. CSV rows containing only follow/summary data are not treated as watched items, and a season with only a partial list of watched episodes is not marked complete.
+- AC-20: Importing either supported TV Time CSV layout previews its detected watch events, movies, series, seasons, episodes, ignored rows, and likely duplicates. After confirmation, movie and episode watches appear in history with their source dates; repeat import does not create duplicate events. CSV rows containing only follow/summary data are not treated as watched items; imported episode lists follow the same automatic completion rule as locally recorded seasons.
+- AC-21: Library filters combine title type, completion state, and the selected watch year; sorting by name, latest watched episode, and latest watch date produces the requested order.
+- AC-22: A series card shows its earliest recorded unwatched episode. Season rows collapse/expand, and watched rows have a distinct visual status.
+- AC-23: A German display title overrides the provider title in the overview and detail view without replacing the stored provider metadata.
+- AC-24: Wishlist details can save free-text notes and move the entry to the library without losing those notes.
+- AC-25: Watching every currently recorded episode completes a season automatically; adding a new unwatched episode clears completion until that episode is watched.
 
 ## 11. Open Questions / Risks
 1. **IMDb/OMDb access:** IMDb does not provide a general free public API for every use case; OMDb requires an API key and has usage limits/terms. Decide which permitted provider will be used, how users configure credentials, and whether a deployment-specific key is acceptable. No scraping should be used as a fallback.

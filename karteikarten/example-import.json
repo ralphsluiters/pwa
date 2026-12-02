@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "sets": [
+    {
+      "name": "Spanisch Basics",
+      "cards": [
+        { "a": "casa", "b": "Haus" },
+        { "a": "perro", "b": "Hund" },
+        { "a": "gato", "b": "Katze" },
+        { "a": "agua", "b": "Wasser" },
+        { "a": "pan", "b": "Brot" },
+        { "a": "libro", "b": "Buch" },
+        { "a": "mesa", "b": "Tisch" },
+        { "a": "ventana", "b": "Fenster" },
+        { "a": "calle", "b": "Straße" },
+        { "a": "ciudad", "b": "Stadt" },
+        { "a": "amigo", "b": "Freund" },
+        { "a": "tiempo", "b": "Zeit / Wetter" }
+      ]
+    }
+  ]
+}

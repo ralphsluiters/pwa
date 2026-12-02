@@ -1,7 +1,7 @@
 const DB_NAME = 'square-eyes';
 const DB_VERSION = 1;
 const STORE = 'state';
-const BACKUP_VERSION = 3;
+const BACKUP_VERSION = 4;
 const $ = (selector, root = document) => root.querySelector(selector);
 const app = $('#app');
 const modal = $('#dialog');
@@ -25,6 +25,7 @@ const defaultState = () => ({
   ],
   titles: [],
   wishlist: [],
+  wishlistInbox: '',
   watchEvents: [],
   settings: { omdbKey: '' },
 });
@@ -55,9 +56,10 @@ async function loadState() {
     ...value,
     schemaVersion: 2,
     wishlist: Array.isArray(value.wishlist) ? value.wishlist : [],
+    wishlistInbox: typeof value.wishlistInbox === 'string' ? value.wishlistInbox : '',
     settings: { ...defaults.settings, ...value.settings },
   };
-  if (value.schemaVersion !== 2 || !Array.isArray(value.wishlist)) {
+  if (value.schemaVersion !== 2 || !Array.isArray(value.wishlist) || typeof value.wishlistInbox !== 'string') {
     const previous = state;
     state = upgraded;
     try { await saveState(); } catch (error) { state = previous; throw error; }
@@ -116,6 +118,20 @@ function normalizeImdbId(value) {
   } catch {
     return '';
   }
+}
+function normalizedTitle(value) {
+  return String(value || '').normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
+}
+function existingSeriesMatch(candidate) {
+  if (candidate.Type !== 'series') return null;
+  const imdbId = normalizeImdbId(candidate.imdbID);
+  const idMatch = state.titles.find((title) => title.kind === 'series' && imdbId && normalizeImdbId(title.imdbId) === imdbId);
+  if (idMatch) return { title: idMatch, matchType: 'IMDb-ID' };
+  const candidateName = normalizedTitle(candidate.Title);
+  if (!candidateName) return null;
+  const nameMatch = state.titles.find((title) => title.kind === 'series' &&
+    [title.title, title.germanTitle, title.originalTitle].some((name) => normalizedTitle(name) === candidateName));
+  return nameMatch ? { title: nameMatch, matchType: 'Name' } : null;
 }
 function hasEpisodeWatch(titleId, seasonNumber, episodeNumber) {
   return state.watchEvents.some((event) => event.titleId === titleId && event.seasonNumber === seasonNumber && event.episodeNumber === episodeNumber);
@@ -304,6 +320,11 @@ function renderWishlist() {
     (kind === 'all' || item.kind === kind) &&
     `${displayTitle(item)} ${item.title} ${item.originalTitle || ''}`.toLowerCase().includes(query.toLowerCase())
   ).sort((a, b) => (b.addedAt || '').localeCompare(a.addedAt || ''));
+  const inboxCard = `<article class="title-card quick-wishlist-card"><button class="quick-wishlist-entry" data-action="edit-wishlist-inbox" aria-label="Wunschlisten-Schnellnotiz öffnen">
+    <span class="quick-wishlist-icon" aria-hidden="true">＋</span><strong>Schnell notieren</strong>
+    <span>Film- und Serienideen direkt sammeln</span>
+    <span class="meta">${state.wishlistInbox.trim() ? 'Notiz vorhanden' : 'Freitext öffnen'}</span>
+  </button></article>`;
   return `${header('Wunschliste')}
     <section class="hero"><strong>Was möchtest du als Nächstes sehen?</strong><div>Merke dir Filme und Serien für später.</div>
       <div class="row"><button class="primary" data-action="add-wish">＋ Manuell hinzufügen</button><button data-action="search-wish">IMDb / OMDb Suche</button></div>
@@ -311,7 +332,8 @@ function renderWishlist() {
     <label>Wunschliste durchsuchen<input id="wishlist-search" value="${esc(query)}" placeholder="Titel suchen…" autocomplete="off"></label>
     <div class="tabs">${[['all','Alle'],['movie','Filme'],['series','Serien']].map(([value,label]) => `<a class="${kind === value ? 'active' : ''}" href="#/wishlist?kind=${value}${query ? `&q=${encodeURIComponent(query)}` : ''}">${label}</a>`).join('')}</div>
     <h2>${items.length} ${items.length === 1 ? 'Wunsch' : 'Wünsche'}</h2>
-    ${items.length ? `<div class="grid">${items.map(wishCard).join('')}</div>` : `<div class="empty">${state.wishlist.length ? 'Keine passenden Wünsche gefunden.' : 'Noch leer. Füge Filme und Serien hinzu, die du später sehen möchtest.'}</div>`}`;
+    <div class="grid">${inboxCard}${items.map(wishCard).join('')}</div>
+    ${items.length ? '' : `<div class="empty">${state.wishlist.length ? 'Keine passenden Wünsche gefunden.' : 'Noch leer. Füge Filme und Serien hinzu, die du später sehen möchtest.'}</div>`}`;
 }
 function episodeRows(title, season) {
   return season.episodes.map((episode) => {
@@ -440,7 +462,7 @@ function renderMore() {
     <ul class="list">
       <li><a class="list-link" href="#/profiles"><span class="grow"><strong>Personen</strong><span class="meta">Profile und Bilder verwalten</span></span>›</a></li>
       <li><a class="list-link" href="#/providers"><span class="grow"><strong>Wo gesehen</strong><span class="meta">Dienste, Apps und Links</span></span>›</a></li>
-      <li><a class="list-link" href="#/match"><span class="grow"><strong>Manuelle Titel zuordnen</strong><span class="meta">IMDb-/OMDb-Vorschläge prüfen</span></span>›</a></li>
+      <li><a class="list-link" href="#/match"><span class="grow"><strong>Titel ohne IMDb-ID</strong><span class="meta">Bearbeiten, ergänzen oder löschen</span></span>›</a></li>
       <li><a class="list-link" href="#/import"><span class="grow"><strong>Import und Backup</strong><span class="meta">Daten exportieren oder einlesen</span></span>›</a></li>
       <li><a class="list-link" href="#/settings"><span class="grow"><strong>Einstellungen</strong><span class="meta">OMDb-API-Key, Datenschutz, Version</span></span>›</a></li>
     </ul>
@@ -456,10 +478,14 @@ function renderProviders() {
     <ul class="list">${state.providers.map((provider) => `<li><div class="section-head"><div><strong>${esc(provider.name)}</strong><div class="meta">${esc(provider.webUrl || provider.appUrl || 'Kein Link hinterlegt')}</div></div><div><button data-action="edit-provider" data-id="${esc(provider.id)}">Bearbeiten</button><button class="danger" data-action="delete-provider" data-id="${esc(provider.id)}">×</button></div></div></li>`).join('') || '<li class="empty">Noch keine Dienste angelegt.</li>'}</ul>`;
 }
 function renderMatch() {
-  const pending = state.titles.filter((title) => !title.imdbId);
+  const pending = state.titles.filter((title) => !normalizeImdbId(title.imdbId || title.imdbUrl));
   return `${header('Titel zuordnen', '#/more')}
     <div class="notice">Vorschläge werden über die OMDb-API gesucht. Ein Vorschlag verändert deinen Titel erst, wenn du ihn übernimmst.</div>
-    ${pending.length ? `<ul class="list">${pending.map((title) => `<li><div class="section-head"><div><strong>${esc(title.title)}</strong><div class="meta">${titleKind(title)} ${title.year ? `· ${esc(title.year)}` : ''}</div></div><button data-action="find-match" data-id="${esc(title.id)}">Vorschläge</button></div><div id="matches-${esc(title.id)}"></div></li>`).join('')}</ul>` : '<div class="empty">Alle Titel haben bereits eine IMDb-ID.</div>'}`;
+    ${pending.length ? `<ul class="list">${pending.map((title) => `<li><div class="match-entry-actions">
+      <button class="list-link match-title" data-action="edit-title" data-id="${esc(title.id)}"><span class="grow"><strong>${esc(displayTitle(title))}</strong><span class="meta">${titleKind(title)}${title.year ? ` · ${esc(title.year)}` : ''} · IMDb-ID fehlt</span></span></button>
+      <button data-action="find-match" data-id="${esc(title.id)}">Vorschläge</button>
+      <button class="danger" data-action="delete-title" data-id="${esc(title.id)}" aria-label="${esc(displayTitle(title))} löschen">Löschen</button>
+    </div><div id="matches-${esc(title.id)}"></div></li>`).join('')}</ul>` : '<div class="empty">Alle Titel haben bereits eine IMDb-ID.</div>'}`;
 }
 function renderSettings() {
   return `${header('Einstellungen', '#/more')}
@@ -478,7 +504,7 @@ function eyeIcon(visible = false) {
 }
 function renderImport() {
   return `${header('Import und Backup', '#/more')}
-    <section class="panel"><h2>Komplettes Backup</h2><p class="muted">JSON-Backup enthält Titel, deutsche Titel, Zusatzinfos, Wunschliste, Watch-Events, Profile samt Bildern, Dienste und Einstellungen. Der OMDb-API-Key wird aus Sicherheitsgründen nicht exportiert.</p><div class="row"><button class="primary" data-action="export-backup">Backup exportieren</button><button data-action="import-backup">Backup importieren</button></div></section>
+    <section class="panel"><h2>Komplettes Backup</h2><p class="muted">JSON-Backup enthält Titel, deutsche Titel, Zusatzinfos, Wunschliste und Schnellnotiz, Watch-Events, Profile samt Bildern, Dienste und Einstellungen. Der OMDb-API-Key wird aus Sicherheitsgründen nicht exportiert.</p><div class="row"><button class="primary" data-action="export-backup">Backup exportieren</button><button data-action="import-backup">Backup importieren</button></div></section>
     <section class="panel"><h2>TV Time / Trakt</h2><p class="muted">Importiere TV-Time-CSV-Exporte (beide unterstützten Tracking-Formate), XML oder Trakt-JSON. Vor dem Ergänzen deiner Bibliothek und Watch-Historie wird eine Vorschau angezeigt.</p><button data-action="external-import">Exportdatei auswählen</button></section>
     <div class="notice">IMDb-/OMDb-Suche benötigt eine Internetverbindung. IMDb-Webseiten werden nicht ausgelesen.</div>`;
 }
@@ -648,6 +674,19 @@ async function editWishDetails(id) {
   render();
   toast('Wunsch aktualisiert.');
 }
+async function editWishlistInbox() {
+  const form = await setDialog(
+    'Wunschlisten-Schnellnotiz',
+    `<p>Notiere mehrere Film- oder Serienideen einfach als Freitext. Es werden keine einzelnen Titel angelegt.</p>
+      <label>Ideen<textarea name="wishlistInbox" rows="10" placeholder="Filme oder Serien hier sammeln …">${esc(state.wishlistInbox)}</textarea></label>`,
+    'Notiz speichern',
+  );
+  if (!form) return;
+  state.wishlistInbox = String(form.get('wishlistInbox') || '');
+  await saveState();
+  render();
+  toast('Schnellnotiz gespeichert.');
+}
 async function moveWishToLibrary(id) {
   const item = state.wishlist.find((entry) => entry.id === id);
   if (!item) return;
@@ -787,7 +826,13 @@ async function metadataSearchDialog(destination = 'library') {
   try {
     const results = await searchOmdb(query, kind);
     candidateMap = new Map(results.map((result) => [result.imdbID, result]));
-    const choices = results.map((item, index) => `<li><button class="list-link" data-action="choose-search-result" data-index="${index}">${item.Poster && item.Poster !== 'N/A' ? `<img class="thumb" src="${esc(item.Poster)}" alt="">` : '<span class="thumb"></span>'}<span class="grow"><strong>${esc(item.Title)}</strong><span class="meta">${esc(item.Year)} · ${esc(item.Type)} · ${esc(item.imdbID)}</span></span><span>＋</span></button></li>`).join('');
+    const choices = results.map((item, index) => {
+      const existing = existingSeriesMatch(item);
+      const duplicateInfo = existing
+        ? `<span class="match-warning">Bereits in der Bibliothek: ${esc(displayTitle(existing.title))} · Übereinstimmung über ${existing.matchType}</span>`
+        : '';
+      return `<li><button class="list-link" data-action="choose-search-result" data-index="${index}">${item.Poster && item.Poster !== 'N/A' ? `<img class="thumb" src="${esc(item.Poster)}" alt="">` : '<span class="thumb"></span>'}<span class="grow"><strong>${esc(item.Title)}</strong><span class="meta">${esc(item.Year)} · ${esc(item.Type)} · ${esc(item.imdbID)}</span>${duplicateInfo}</span><span>＋</span></button></li>`;
+    }).join('');
     modal.innerHTML = `<h2>Suchergebnisse</h2><ul class="list">${choices || `<li class="empty">Keine Treffer bei OMDb. Du kannst den Titel lokal anlegen.</li>`}</ul><div class="actions"><button data-modal-cancel>Schließen</button><button class="primary" data-action="manual-from-search">Manuell anlegen</button></div>`;
     modal.showModal();
   } catch (error) {
@@ -858,7 +903,7 @@ async function addSearchResult(index, targetTitle = null) {
     if (!targetTitle && searchDestination === 'wishlist') {
       const item = {
         id: uid(), title: preset.title, originalTitle: preset.originalTitle || '',
-      germanTitle: '', notes: '', kind: preset.kind, year: preset.year, imdbId: preset.imdbId,
+        germanTitle: '', notes: '', kind: preset.kind, year: preset.year, imdbId: preset.imdbId,
         poster: preset.poster, totalSeasons: preset.totalSeasons || 0, addedAt: new Date().toISOString(),
       };
       const duplicate = state.wishlist.find((entry) => entry.imdbId === item.imdbId);
@@ -1053,6 +1098,11 @@ const BACKUP_MIGRATIONS = {
       ? { ...item, germanTitle: item.germanTitle || '', notes: item.notes || '' }
       : item) : backup.wishlist,
   }),
+  3: (backup) => ({
+    ...backup,
+    version: 4,
+    wishlistInbox: typeof backup.wishlistInbox === 'string' ? backup.wishlistInbox : '',
+  }),
 };
 function migrateBackup(backup) {
   if (!backup || backup.type !== 'square-eyes-backup' || !Number.isInteger(backup.version) || backup.version < 1) {
@@ -1070,6 +1120,7 @@ function migrateBackup(backup) {
 function validateBackup(value) {
   value = migrateBackup(value);
   if (value.version !== BACKUP_VERSION) throw new Error(`Backup-Version ${value.version} wird nicht unterstützt.`);
+  if (typeof value.wishlistInbox !== 'string') throw new Error('Das Backup-Feld für die Wunschlisten-Schnellnotiz fehlt oder ist ungültig.');
   for (const key of ['profiles', 'providers', 'titles', 'wishlist', 'watchEvents']) if (!Array.isArray(value[key])) throw new Error(`Backup-Feld "${key}" fehlt oder ist ungültig.`);
   const titleIds = new Set(value.titles.map((title) => title.id));
   const profileIds = new Set(value.profiles.map((profile) => profile.id));
@@ -1400,6 +1451,7 @@ async function handleAction(button) {
   }
   if (action === 'add-wish') return addWishForm();
   if (action === 'search-wish') return metadataSearchDialog('wishlist');
+  if (action === 'edit-wishlist-inbox') return editWishlistInbox();
   if (action === 'wish-details') return editWishDetails(id);
   if (action === 'wish-to-library') {
     const item = state.wishlist.find((entry) => entry.id === id);

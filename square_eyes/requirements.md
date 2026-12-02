@@ -88,11 +88,13 @@ One or more locally maintained viewer profiles on a device. Profiles are labels 
 - FR-40: Search is online and uses a supported IMDb/OMDb API or another permitted metadata provider. The provider and its configuration (including any API key requirement) are documented.
 - FR-41: Search and metadata lookup failures do not prevent manual entry, library browsing, or watch-history recording.
 - FR-42: A dedicated **Match manually added titles** screen lists local titles with no external match and can propose IMDb/OMDb candidates by title and, when available, year and type.
+- FR-42a: The matching screen lists every film and series without an IMDb ID. Selecting a title opens its edit form, where the title can be edited, assigned an IMDb ID, or deleted.
 - FR-43: The user reviews each proposal and can explicitly accept it, reject it, or skip it. Accepting links the external ID and fills only local fields that the user has not overridden.
 - FR-44: Rejecting a proposal keeps the local title unchanged and prevents that same candidate from being repeatedly suggested unless the user requests another search.
 - FR-45: Matching never automatically merges titles or changes a local IMDb ID without confirmation.
 - FR-45a: When creating or editing a library or wishlist entry, the IMDb field accepts either a bare IMDb ID or an IMDb title-page URL. A valid IMDb title URL is normalized to its `tt` ID before saving; unrelated or invalid URLs are rejected with a clear message.
 - FR-45b: The manual-title matching view provides a direct IMDb title search link for each title, after any OMDb suggestions, and still provides the link when OMDb returns no results or cannot be reached. The link opens IMDb's `/de/find/` search in a new browser tab using the local title.
+- FR-45c: IMDb/OMDb search results for series identify an existing library series when either its normalized name or IMDb ID matches. The result remains selectable.
 
 ### 6.7 Import
 - FR-46: The app supports importing a versioned Square Eyes JSON backup to restore the complete local state.
@@ -124,6 +126,7 @@ One or more locally maintained viewer profiles on a device. Profiles are labels 
 - FR-63: The user can remove an entry from the wishlist or move it into the library when starting to watch it. Moving an entry preserves its external ID and metadata and must not create duplicate library titles.
 - FR-64: Wishlist entries are included in full backups and restored during backup import.
 - FR-65: Opening a wishlist entry shows its details, editable free-text notes, and actions to save the notes, move the entry into the library, or remove it.
+- FR-70: The first wishlist entry is a persistent free-text quick note. Opening it allows the user to collect multiple movie or series ideas without creating separate title records.
 
 ### 6.11 Library overview
 - FR-66: The library can be filtered by title type, completion state, and watch year 2023, 2024, 2025, or 2026.
@@ -137,7 +140,7 @@ The following is a conceptual shape; implementation may normalize records in Ind
 ```json
 {
   "type": "square-eyes-backup",
-  "version": 3,
+  "version": 4,
   "profiles": [
     { "id": "uuid", "name": "Alex", "image": "optional-local-image-data" }
   ],
@@ -182,6 +185,7 @@ The following is a conceptual shape; implementation may normalize records in Ind
       "addedAt": "2026-11-30T12:00:00Z"
     }
   ],
+  "wishlistInbox": "Ideas to add to the wishlist later",
   "watchEvents": [
     {
       "id": "uuid",
@@ -199,7 +203,7 @@ The following is a conceptual shape; implementation may normalize records in Ind
 - `status` distinguishes active, started, and abandoned state where it cannot be derived from watch events alone.
 - External metadata and user-entered values remain distinguishable so refreshes do not overwrite local edits.
 - Backup import validates required fields, IDs, event references, dates, and rating range before changing stored data.
-- Every backup declares a format version that is independent of the app version. The current backup version is 3; migration steps from versions 1 and 2 preserve all prior fields and initialize the German-title and notes fields.
+- Every backup declares a format version that is independent of the app version. The current backup version is 4; migrations from versions 1, 2, and 3 preserve all prior fields and initialize the German-title, notes, and wishlist quick-note fields.
 - Backup restore migrates older supported versions to the current in-memory schema before validation and restore. Unsupported future versions are rejected without changing local data.
 - App updates preserve locally stored data through explicit IndexedDB schema migrations; the app version must not be used as a substitute for the backup-format version.
 
@@ -245,7 +249,7 @@ The following is a conceptual shape; implementation may normalize records in Ind
 - AC-12: After the first visit, title browsing, watch-event recording, and history access work without a network connection.
 - AC-13: The splash screen shows the icon, app name, attribution, and current version briefly on launch and can be reopened from About.
 - AC-14: The main screen provides a wishlist entry; a manually entered or IMDb/OMDb-selected film or series appears there without being marked watched, and can be moved to the library or removed.
-- AC-15: Version-1 and version-2 backups import successfully and preserve all prior data. A version-3 backup round-trip restores wishlist notes and German display-title overrides. Invalid or unsupported backup versions leave current data unchanged.
+- AC-15: Version-1, version-2, and version-3 backups import successfully and preserve all prior data. A version-4 backup round-trip restores wishlist quick notes, wishlist notes, and German display-title overrides. Invalid or unsupported backup versions leave current data unchanged.
 - AC-16: Searching OMDb by title or IMDb ID returns matching results; when the API responds successfully with no match, the manual form opens with the query prefilled and the app does not navigate to settings.
 - AC-17: An absent or invalid OMDb key opens settings and clearly explains that the key was not recognized; network, quota, and no-match responses do not misreport a key error.
 - AC-18: Manually creating a series supports separate episode counts per entered season. Refreshing metadata for a saved IMDb ID adds missing metadata and episode information without replacing local overrides, existing episode values, or watch events.
@@ -256,6 +260,9 @@ The following is a conceptual shape; implementation may normalize records in Ind
 - AC-23: A German display title overrides the provider title in the overview and detail view without replacing the stored provider metadata.
 - AC-24: Wishlist details can save free-text notes and move the entry to the library without losing those notes.
 - AC-25: Watching every currently recorded episode completes a season automatically; adding a new unwatched episode clears completion until that episode is watched.
+- AC-26: Search results mark an existing series when its IMDb ID or normalized title matches a series in the library, while still allowing the result to be opened.
+- AC-27: The title-matching screen lists movies and series without IMDb IDs; selecting one opens editing, and the entry can be deleted or assigned an IMDb ID.
+- AC-28: The first wishlist item opens a multiline quick-note field, saves its text locally, and preserves it in version-4 backups without creating individual title records.
 
 ## 11. Open Questions / Risks
 1. **IMDb/OMDb access:** IMDb does not provide a general free public API for every use case; OMDb requires an API key and has usage limits/terms. Decide which permitted provider will be used, how users configure credentials, and whether a deployment-specific key is acceptable. No scraping should be used as a fallback.

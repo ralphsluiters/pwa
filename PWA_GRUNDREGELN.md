@@ -88,3 +88,9 @@ Vor einem Release SOLLEN mindestens folgende Fälle getestet werden:
 8. Bedienbarkeit auf einem kleinen Smartphone-Display sowie grundlegende Tastatur- und Screenreader-Bedienung.
 
 Jede projektspezifische `requirements.md` SOLL daraus prüfbare Akzeptanzkriterien ableiten und zusätzliche app-spezifische Daten-, Sicherheits- und Offline-Anforderungen ergänzen.
+
+## 10. Projektübersicht und Veröffentlichung
+
+- Jede PWA MUSS in einem eigenen Unterverzeichnis im Projekt-Root liegen und über GitHub Pages erreichbar sein.
+- Beim Hinzufügen einer PWA MUSS die Root-`index.html` um einen Eintrag mit Name, Kurzbeschreibung und relativem Link zur App ergänzt werden.
+- Links und App-Assets in der Übersicht SOLLEN relativ angegeben werden, damit die Seite sowohl unter einer eigenen Domain als auch unter einem GitHub-Pages-Unterpfad funktioniert.

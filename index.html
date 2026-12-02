@@ -1,0 +1,178 @@
+<!doctype html>
+<html lang="de">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#10131f">
+  <meta name="description" content="Alle PWAs aus diesem Projekt an einem Ort.">
+  <title>Meine PWAs</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      background: #10131f;
+      color: #f5f6fb;
+      font-synthesis: none;
+      text-rendering: optimizeLegibility;
+      -webkit-font-smoothing: antialiased;
+      --muted: #a4a9bb;
+      --accent: #a99bff;
+    }
+
+    * {
+      box-sizing: border-box;
+    }
+
+    body {
+      min-width: 320px;
+      min-height: 100vh;
+      margin: 0;
+      background:
+        radial-gradient(ellipse at 12% 0%, rgb(91 69 175 / 22%), transparent 36rem),
+        radial-gradient(ellipse at 100% 80%, rgb(36 113 128 / 15%), transparent 34rem),
+        #10131f;
+    }
+
+    main {
+      width: min(100% - 40px, 960px);
+      margin: 0 auto;
+      padding: clamp(64px, 12vh, 124px) 0 56px;
+    }
+
+    .eyebrow {
+      margin: 0 0 16px;
+      color: var(--accent);
+      font-size: 0.78rem;
+      font-weight: 700;
+      letter-spacing: 0.15em;
+      text-transform: uppercase;
+    }
+
+    h1 {
+      max-width: 680px;
+      margin: 0;
+      font-size: clamp(2.6rem, 8vw, 5rem);
+      letter-spacing: -0.065em;
+      line-height: 1;
+    }
+
+    .intro {
+      max-width: 540px;
+      margin: 22px 0 52px;
+      color: var(--muted);
+      font-size: clamp(1rem, 2.5vw, 1.15rem);
+      line-height: 1.7;
+    }
+
+    .apps {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr));
+      gap: 18px;
+    }
+
+    .app-card {
+      display: flex;
+      min-height: 192px;
+      flex-direction: column;
+      align-items: flex-start;
+      padding: 24px;
+      border: 1px solid rgb(255 255 255 / 10%);
+      border-radius: 20px;
+      background: rgb(255 255 255 / 4%);
+      color: inherit;
+      text-decoration: none;
+      transition: border-color 160ms ease, background-color 160ms ease, transform 160ms ease;
+    }
+
+    .app-card:hover {
+      transform: translateY(-3px);
+      border-color: rgb(169 155 255 / 60%);
+      background: rgb(255 255 255 / 7%);
+    }
+
+    .app-card:focus-visible {
+      outline: 3px solid var(--accent);
+      outline-offset: 4px;
+    }
+
+    .app-icon {
+      width: 52px;
+      height: 52px;
+      margin-bottom: 20px;
+      border-radius: 13px;
+      object-fit: cover;
+    }
+
+    .app-card h2 {
+      margin: 0;
+      font-size: 1.25rem;
+      letter-spacing: -0.025em;
+    }
+
+    .app-card p {
+      margin: 8px 0 0;
+      color: var(--muted);
+      line-height: 1.5;
+    }
+
+    .open-label {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      margin-top: auto;
+      padding-top: 20px;
+      color: var(--accent);
+      font-size: 0.9rem;
+      font-weight: 650;
+    }
+
+    .open-label span {
+      transition: transform 160ms ease;
+    }
+
+    .app-card:hover .open-label span {
+      transform: translateX(4px);
+    }
+
+    footer {
+      margin-top: 52px;
+      color: #777e93;
+      font-size: 0.85rem;
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      *,
+      *::before,
+      *::after {
+        scroll-behavior: auto !important;
+        transition-duration: 0.01ms !important;
+      }
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <p class="eyebrow">Eine kleine Sammlung</p>
+    <h1>Meine PWAs.</h1>
+    <p class="intro">Alle Web-Apps aus diesem Projekt, direkt erreichbar und bereit für Smartphone oder Desktop.</p>
+
+    <section class="apps" aria-label="Verfügbare PWAs">
+      <a class="app-card" href="./karteikarten/">
+        <img class="app-icon" src="./karteikarten/icons/icon.svg" alt="">
+        <h2>Karteikarten</h2>
+        <p>Vokabeln und Wissen mit Spaced Repetition lernen.</p>
+        <span class="open-label">App öffnen <span aria-hidden="true">→</span></span>
+      </a>
+
+      <a class="app-card" href="./square_eyes/">
+        <img class="app-icon" src="./square_eyes/icons/icon.svg" alt="">
+        <h2>Square Eyes</h2>
+        <p>Filme und Serien in deiner persönlichen Watchlist sammeln.</p>
+        <span class="open-label">App öffnen <span aria-hidden="true">→</span></span>
+      </a>
+    </section>
+
+    <footer>Alle Apps laufen direkt im Browser. Auf dem Smartphone kannst du sie zum Startbildschirm hinzufügen.</footer>
+  </main>
+</body>
+</html>
